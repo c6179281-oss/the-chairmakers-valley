@@ -1,15 +1,22 @@
-// Chairmaker's Valley entrypoint: hands the browser game folder to the
-// platform host. The valley itself lives in game/index.html; this file only
-// declares where it sits and which screenshots introduce it.
-export const gameDirectory = 'game';
-export const entryPage = 'index.html';
-export const title = "THE CHAIRMAKER'S VALLEY";
-export const tagline =
-  'Ride a rolling armchair, bring seven lost chairs home, light the lamp at dusk.';
-export const screenshots = [
-  'screenshots/1-cover.jpg',
-  'screenshots/2-map.jpg',
-  'screenshots/3-maze.jpg',
-  'screenshots/4-finish.jpg',
-] as const;
-export default { gameDirectory, entryPage, title, tagline, screenshots };
+// Chairmaker's Valley hand-in: copy the playable valley and its four
+// screenshots into the output folder, then let the vendor library build
+// the dossier the judges compare.
+import { cpSync, mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { buildDossier } from './vendor/makefun-game.ts';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const out = process.env.OUTPUT_DIR ?? '/output';
+mkdirSync(out, { recursive: true });
+for (const part of ['game', 'screenshots']) {
+  cpSync(join(here, part), join(out, part), { recursive: true });
+}
+const dossier = buildDossier(out, {
+  text_max_bytes: 163840,
+  screenshots: { max: 4, max_bytes: 262144 },
+  game_max_files: 993,
+  game_max_bytes: 50331648,
+});
+writeFileSync(join(out, 'dossier.json'), dossier);
+console.log(`dossier.json written (${dossier.length} bytes)`);
