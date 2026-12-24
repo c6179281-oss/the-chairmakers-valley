@@ -1,0 +1,290 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>The Chairmaker's Valley</title>
+<style>html,body{margin:0;height:100%;background:#f3e2c2;overflow:hidden;font-family:Georgia,serif}canvas{display:block;width:100%;height:100%;touch-action:none}
+#touch{position:fixed;inset:auto 0 0 0;display:flex;justify-content:space-between;padding:14px;pointer-events:none}
+#touch button{pointer-events:auto;width:64px;height:64px;border-radius:50%;border:2px solid #7a4a21;background:rgba(255,248,230,.85);font-size:24px;color:#5b3413}
+.grp{display:flex;gap:10px}</style></head><body>
+<canvas id="c" width="1280" height="800"></canvas>
+<div id="touch"><div class="grp"><button data-k="left">◀</button><button data-k="right">▶</button></div>
+<div class="grp"><button data-k="action">E</button><button data-k="down">▼</button><button data-k="up">▲</button></div></div>
+<script>
+"use strict";
+const cv=document.getElementById('c'),x=cv.getContext('2d');
+const W=1280,H=800,WORLD={w:3200,h:2200};
+const keys={};let muted=false,started=false,win=false,t0=0,elapsed=0,msg='',msgT=0;
+const player={x:420,y:1500,vx:0,vy:0,a:-0.6,riding:true,drift:0,boost:0,carry:-1};
+const cam={x:0,y:0,zoom:1};
+const homes=[
+ {x:520,y:420,name:'Bouclé Cottage',c:'#e8dcc3',roof:'#b56545'},
+ {x:1450,y:330,name:'Rattan House',c:'#e6c98f',roof:'#8a5a2b'},
+ {x:2450,y:480,name:'Red Chair Lodge',c:'#f0d7b8',roof:'#c0392b'},
+ {x:2850,y:1250,name:'Screen Villa',c:'#dfe6d8',roof:'#5d7a5a'},
+ {x:2100,y:1800,name:'Bookshelf Manor',c:'#e9d2ae',roof:'#6b4226'},
+ {x:950,y:1900,name:'Sofa Village',c:'#f2e3ce',roof:'#a9714b'},
+ {x:300,y:1050,name:'Lamp Keeper Hut',c:'#f5e6c8',roof:'#d98e32'}];
+const chairCols=['#f5efe0','#d9a441','#c0392b','#7fa37a','#8a5a2b','#e8b4b8','#f39c12'];
+const chairNames=['cream bouclé chair','rattan chair','bright red chair','screen chair','walnut chair','pink sofa chair','amber lamp chair'];
+let chairs=[];
+function resetChairs(){const spots=[[1500,1050],[700,900],[1900,700],[1250,1550],[2600,1650],[600,1750],[2250,1150]];
+ chairs=spots.map((s,i)=>({x:s[0],y:s[1],home:i,state:'lost',bob:Math.random()*6}));}
+resetChairs();
+const landmarks=[
+ {x:1600,y:240,t:'lamp',name:'Giant Floor Lamp'},
+ {x:1050,y:650,t:'shelf',name:'Bookshelf Mountain'},
+ {x:1750,y:1250,t:'bridge',name:'Rattan Bridge'},
+ {x:800,y:1350,t:'sofa',name:'Sofa Village'},
+ {x:2400,y:900,t:'screen',name:'Screen Maze'},
+ {x:500,y:650,t:'tree',name:'Walnut Grove'},
+ {x:2750,y:1750,t:'tree',name:'Cream Hills'}];
+const trees=[];for(let i=0;i<140;i++){const px=(i*733)%WORLD.w,py=(i*389+120)%WORLD.h;
+ if(Math.abs(py-(1100+Math.sin(px/500)*220))>130)trees.push({x:px,y:py,s:.7+((i*37)%50)/60,c:i%3});}
+const flowers=[];for(let i=0;i<220;i++)flowers.push({x:(i*521)%WORLD.w,y:(i*307)%WORLD.h,c:['#e88ca0','#f2c14e','#ffffff','#c96f4a'][i%4]});
+let delivered=0,lampLit=false;
+const AC=window.AudioContext?new AudioContext():null;
+function tone(f,d=.15,type='sine',v=.08){if(!AC||muted)return;const o=AC.createOscillator(),g=AC.createGain();
+ o.type=type;o.frequency.value=f;g.gain.setValueAtTime(v,AC.currentTime);g.gain.exponentialRampToValueAtTime(.001,AC.currentTime+d);
+ o.connect(g).connect(AC.destination);o.start();o.stop(AC.currentTime+d);}
+function jingle(n){n.forEach((f,i)=>setTimeout(()=>tone(f,.22,'triangle',.09),i*110));}
+addEventListener('keydown',e=>{keys[e.key.toLowerCase()]=true;
+ if(e.key===' '){keys.space=true;e.preventDefault();}
+ if(e.key.toLowerCase()==='m')muted=!muted;
+ if(e.key.toLowerCase()==='r')location.reload();
+ if(!started){started=true;t0=performance.now();if(AC)AC.resume();}});
+addEventListener('keyup',e=>{keys[e.key.toLowerCase()]=false;if(e.key===' ')keys.space=false;});
+document.querySelectorAll('#touch button').forEach(b=>{const k=b.dataset.k;
+ const on=e=>{e.preventDefault();keys[k]=true;if(k==='action')keys.e=true;started=true;if(AC)AC.resume();};
+ const off=()=>{keys[k]=false;if(k==='action')keys.e=false;};
+ b.addEventListener('pointerdown',on);b.addEventListener('pointerup',off);b.addEventListener('pointerleave',off);});
+function say(s){msg=s;msgT=3.2;}
+function dist(a,b){return Math.hypot(a.x-b.x,a.y-b.y);}
+let ePrev=false;
+function update(dt){
+ if(!started||win)return;
+ elapsed=(performance.now()-t0)/1000;msgT-=dt;
+ const up=keys.w||keys.arrowup||keys.up,down=keys.s||keys.arrowdown||keys.down,
+ left=keys.a||keys.arrowleft||keys.left,right=keys.d||keys.arrowright||keys.right;
+ const turn=(left?-1:0)+(right?1:0);
+ player.a+=turn*dt*(player.riding?2.2:3);
+ const speed=player.riding?430:210;
+ let ax=0,ay=0;
+ if(up){ax+=Math.cos(player.a)*speed;ay+=Math.sin(player.a)*speed;}
+ if(down){ax-=Math.cos(player.a)*speed*.55;ay-=Math.sin(player.a)*speed*.55;}
+ if(keys.space&&player.riding&&Math.hypot(player.vx,player.vy)>160&&turn!==0){
+   player.drift=Math.min(1,player.drift+dt*.8);
+   player.vx+=Math.cos(player.a+Math.PI/2*turn)*900*dt;
+   player.vy+=Math.sin(player.a+Math.PI/2*turn)*900*dt;
+ }else if(player.drift>0){if(player.drift>.45){player.boost=.9;tone(660,.2,'triangle');}player.drift=0;}
+ if(player.boost>0){player.boost-=dt;ax+=Math.cos(player.a)*700;ay+=Math.sin(player.a)*700;}
+ player.vx+=(ax-player.vx)*Math.min(1,dt*3.2);
+ player.vy+=(ay-player.vy)*Math.min(1,dt*3.2);
+ player.x=Math.max(60,Math.min(WORLD.w-60,player.x+player.vx*dt));
+ player.y=Math.max(60,Math.min(WORLD.h-60,player.y+player.vy*dt));
+ const e=!!keys.e;
+ if(e&&!ePrev){
+   if(player.carry<0){
+     const c=chairs.find(c=>c.state==='lost'&&dist(player,c)<95);
+     if(c){c.state='carried';player.carry=c.home;say('Picked up the '+chairNames[c.home]+' — follow the golden route home!');tone(523,.15,'triangle');}
+     else{player.riding=!player.riding;say(player.riding?'Riding the rolling armchair! SPACE + steer to drift.':'On foot. E to ride again.');tone(392,.12);}
+   }else{
+     const h=homes[player.carry];
+     if(dist(player,h)<150){const c=chairs[player.carry];c.state='home';c.x=h.x+70;c.y=h.y+55;
+       delivered++;player.carry=-1;jingle([523,659,784]);
+       say(delivered>=7?'All 7 chairs home! Ride north and light the Giant Floor Lamp (E).'
+         :'Delivered! '+delivered+' of 7 chairs home at '+h.name+'.');
+     }else say('This chair belongs at '+h.name+' — follow the route on the map.');
+   }
+   if(delivered>=7&&!lampLit&&dist(player,landmarks[0])<190){
+     lampLit=true;win=true;jingle([523,659,784,1046,1318]);}
+ }
+ ePrev=e;
+ cam.x+=((player.x-W/2)-cam.x)*Math.min(1,dt*4);
+ cam.y+=((player.y-H/2)-cam.y)*Math.min(1,dt*4);
+ cam.x=Math.max(0,Math.min(WORLD.w-W,cam.x));cam.y=Math.max(0,Math.min(WORLD.h-H,cam.y));
+}
+function rr(a,b,w,h,r){x.beginPath();x.roundRect(a,b,w,h,r);}
+function drawChair(px,py,s,col,ang=0){x.save();x.translate(px,py);x.rotate(ang);x.scale(s,s);
+ x.fillStyle='rgba(90,50,20,.25)';x.beginPath();x.ellipse(0,26,30,9,0,0,7);x.fill();
+ x.fillStyle=col;rr(-24,-38,48,52,14);x.fill();x.strokeStyle='#7a4a21';x.lineWidth=3;x.stroke();
+ x.fillStyle=col;rr(-30,2,60,22,10);x.fill();x.stroke();
+ x.strokeStyle='#5b3413';x.lineWidth=5;x.beginPath();
+ x.moveTo(-20,22);x.lineTo(-24,42);x.moveTo(20,22);x.lineTo(24,42);x.stroke();x.restore();}
+function drawHouse(h){const px=h.x,py=h.y;if(px<cam.x-260||px>cam.x+W+260||py<cam.y-260||py>cam.y+H+260)return;
+ x.fillStyle='rgba(90,50,20,.2)';x.beginPath();x.ellipse(px,py+78,115,24,0,0,7);x.fill();
+ x.fillStyle=h.c;rr(px-95,py-30,190,115,10);x.fill();x.strokeStyle='#7a4a21';x.lineWidth=3;x.stroke();
+ x.fillStyle=h.roof;x.beginPath();x.moveTo(px-115,py-28);x.lineTo(px,py-112);x.lineTo(px+115,py-28);x.closePath();x.fill();x.stroke();
+ x.fillStyle='#6b4226';rr(px-22,py+22,44,63,8);x.fill();
+ x.fillStyle='#ffe9a8';rr(px-72,py+2,34,34,5);x.fill();rr(px+38,py+2,34,34,5);x.fill();
+ x.strokeStyle='#7a4a21';x.strokeRect(px-72,py+2,34,34);x.strokeRect(px+38,py+2,34,34);
+ x.font='bold 19px Georgia';x.textAlign='center';x.fillStyle='#fff8e6';
+ const tw=x.measureText(h.name).width+22;rr(px-tw/2,py-152,tw,30,15);x.fill();
+ x.fillStyle='#5b3413';x.fillText(h.name,px,py-131);}
+function drawLandmark(l){const px=l.x,py=l.y;if(px<cam.x-340||px>cam.x+W+340||py<cam.y-420||py>cam.y+H+340)return;
+ if(l.t==='lamp'){const glow=lampLit||win;
+   if(glow){const g=x.createRadialGradient(px,py-230,20,px,py-230,430);
+     g.addColorStop(0,'rgba(255,220,130,.85)');g.addColorStop(1,'rgba(255,220,130,0)');
+     x.fillStyle=g;x.fillRect(px-450,py-680,900,900);}
+   x.strokeStyle='#5b3413';x.lineWidth=13;x.beginPath();x.moveTo(px,py+70);x.lineTo(px,py-190);x.stroke();
+   x.fillStyle='#8a5a2b';x.beginPath();x.ellipse(px,py+78,85,20,0,0,7);x.fill();
+   x.fillStyle=glow?'#ffd76e':'#f7ead0';x.beginPath();
+   x.moveTo(px-105,py-175);x.lineTo(px-62,py-300);x.lineTo(px+62,py-300);x.lineTo(px+105,py-175);x.closePath();x.fill();
+   x.strokeStyle='#7a4a21';x.lineWidth=4;x.stroke();
+   x.fillStyle=glow?'#fff3b0':'#e8dcc3';x.beginPath();x.arc(px,py-215,34,0,7);x.fill();}
+ else if(l.t==='shelf'){for(let i=0;i<4;i++){x.fillStyle='#8a5a2b';rr(px-150,py-190+i*62,300,54,6);x.fill();
+   for(let j=0;j<9;j++){x.fillStyle=['#c0392b','#2e6f6a','#e9c46a','#7a4a21','#a9714b'][(i+j)%5];
+     x.fillRect(px-138+j*32,py-182+i*62,22,40);}}}
+ else if(l.t==='bridge'){x.strokeStyle='#a9714b';x.lineWidth=26;x.beginPath();
+   x.moveTo(px-230,py+70);x.quadraticCurveTo(px,py-90,px+230,py+70);x.stroke();
+   x.strokeStyle='#7a4a21';x.lineWidth=5;for(let i=-4;i<=4;i++){x.beginPath();
+     x.moveTo(px+i*52,py+58-Math.abs(i)*-8);x.lineTo(px+i*52,py-28+Math.abs(i)*7);x.stroke();}}
+ else if(l.t==='screen'){for(let i=0;i<5;i++){x.save();x.translate(px-190+i*95,py+((i%2)*70-35));x.rotate((i%2?.28:-.28));
+   x.fillStyle=['#f2e3ce','#dfe6d8','#f5d7c4'][i%3];rr(-42,-115,84,230,8);x.fill();
+   x.strokeStyle='#7a4a21';x.lineWidth=4;x.stroke();
+   x.strokeStyle='rgba(122,74,33,.5)';x.beginPath();x.arc(0,-30,26,0,7);x.stroke();
+   x.beginPath();x.moveTo(-30,60);x.quadraticCurveTo(0,10,30,60);x.stroke();x.restore();}}
+ else if(l.t==='sofa'){drawChair(px-90,py,1.7,'#e8b4b8');drawChair(px+10,py+25,1.9,'#a8c3a0');drawChair(px+115,py,1.7,'#f2d492');}
+ x.font='bold 18px Georgia';x.textAlign='center';x.fillStyle='rgba(255,248,230,.92)';
+ const tw=x.measureText(l.name).width+20;rr(px-tw/2,py+92,tw,28,14);x.fill();
+ x.fillStyle='#5b3413';x.fillText(l.name,px,py+112);}
+function routeTarget(){if(player.carry>=0)return homes[player.carry];
+ const c=chairs.find(c=>c.state==='lost');return c||landmarks[0];}
+function draw(){
+ const dusk=win||delivered>=7;
+ const sky=x.createLinearGradient(0,0,0,H);
+ if(dusk){sky.addColorStop(0,'#f7b267');sky.addColorStop(.55,'#f4845f');sky.addColorStop(1,'#e9c46a');}
+ else{sky.addColorStop(0,'#fdeed3');sky.addColorStop(1,'#f3d9ae');}
+ x.fillStyle=sky;x.fillRect(0,0,W,H);
+ x.save();x.translate(-cam.x,-cam.y);
+ x.fillStyle=dusk?'#d9a05b':'#e7cf9f';x.fillRect(0,0,WORLD.w,WORLD.h);
+ for(let i=0;i<26;i++){x.fillStyle=i%2?'rgba(201,160,90,.35)':'rgba(168,195,160,.4)';
+   x.beginPath();x.ellipse((i*613)%WORLD.w,(i*431)%WORLD.h,330,150,(i%5)*.4,0,7);x.fill();}
+ // river + roads
+ x.strokeStyle='#8fc1c9';x.lineWidth=95;x.lineCap='round';x.beginPath();
+ x.moveTo(-50,1250);x.bezierCurveTo(800,950,1500,1450,2300,1150);x.bezierCurveTo(2800,980,3100,1200,3300,1050);x.stroke();
+ x.strokeStyle='#fff3d6';x.lineWidth=54;x.beginPath();
+ x.moveTo(420,1500);x.bezierCurveTo(900,1100,1300,900,1600,420);x.stroke();
+ x.beginPath();x.moveTo(300,1050);x.bezierCurveTo(1100,1500,2100,1500,2850,1250);x.stroke();
+ x.beginPath();x.moveTo(520,420);x.bezierCurveTo(1400,650,2200,500,2450,480);x.stroke();
+ x.strokeStyle='rgba(160,110,55,.55)';x.lineWidth=4;x.setLineDash([18,16]);
+ x.beginPath();x.moveTo(420,1500);x.bezierCurveTo(900,1100,1300,900,1600,420);x.stroke();x.setLineDash([]);
+ flowers.forEach(f=>{x.fillStyle=f.c;x.beginPath();x.arc(f.x,f.y,5,0,7);x.fill();});
+ // golden route
+ const tgt=routeTarget();
+ x.strokeStyle='rgba(255,183,3,.95)';x.lineWidth=7;x.setLineDash([22,14]);x.lineDashOffset=-performance.now()/28;
+ x.beginPath();x.moveTo(player.x,player.y);
+ x.quadraticCurveTo((player.x+tgt.x)/2,(player.y+tgt.y)/2-160,tgt.x,tgt.y);x.stroke();x.setLineDash([]);
+ x.fillStyle='#ffb703';x.beginPath();x.arc(tgt.x,tgt.y-70+Math.sin(performance.now()/300)*8,17,0,7);x.fill();
+ x.fillStyle='#5b3413';x.font='bold 24px Georgia';x.textAlign='center';
+ x.fillText('!',tgt.x,tgt.y-61+Math.sin(performance.now()/300)*8);
+ trees.forEach(t=>{x.fillStyle='#6b4226';x.fillRect(t.x-6*t.s,t.y,12*t.s,42*t.s);
+   x.fillStyle=['#7fa37a','#a8c3a0','#5d7a5a'][t.c];
+   x.beginPath();x.arc(t.x,t.y-28*t.s,42*t.s,0,7);x.arc(t.x-30*t.s,t.y-5*t.s,30*t.s,0,7);
+   x.arc(t.x+30*t.s,t.y-5*t.s,30*t.s,0,7);x.fill();});
+ landmarks.forEach(drawLandmark);
+ homes.forEach(drawHouse);
+ chairs.forEach((c,i)=>{if(c.state==='carried')return;
+   const bob=c.state==='lost'?Math.sin(performance.now()/350+c.bob)*6:0;
+   drawChair(c.x,c.y+bob,1,chairCols[i]);
+   if(c.state==='lost'){x.fillStyle='rgba(255,248,230,.95)';rr(c.x-58,c.y-108+bob,116,27,13);x.fill();
+     x.fillStyle='#5b3413';x.font='bold 15px Georgia';x.textAlign='center';
+     x.fillText('lost chair',c.x,c.y-89+bob);}});
+ // player
+ x.save();x.translate(player.x,player.y);
+ if(player.riding){drawChair(0,8,1.25,'#c96f4a',Math.sin(player.a)*.12);
+   x.fillStyle='#333';[-26,26].forEach(wx=>{x.beginPath();x.arc(wx,52,11,0,7);x.fill();});
+   if(player.drift>0||player.boost>0){x.fillStyle=player.boost>0?'#ffd700':'#7fd4ff';
+     for(let i=0;i<8;i++){x.beginPath();x.arc(-30-i*13,48+Math.sin(i*2+performance.now()/60)*7,6,0,7);x.fill();}}}
+ x.fillStyle='#f2c29b';x.beginPath();x.arc(0,-58,21,0,7);x.fill();
+ x.fillStyle='#5b3413';x.beginPath();x.arc(0,-70,21,Math.PI,0);x.fill();
+ x.fillStyle='#2e6f6a';rr(-17,-40,34,46,12);x.fill();
+ x.fillStyle='#333';x.beginPath();x.arc(-7,-58,3,0,7);x.arc(7,-58,3,0,7);x.fill();
+ x.strokeStyle='#333';x.lineWidth=3;x.beginPath();x.arc(0,-50,8,.2,Math.PI-.2);x.stroke();
+ x.restore();
+ if(player.carry>=0)drawChair(player.x+62,player.y-24,.85,chairCols[player.carry]);
+ x.restore();
+ // HUD quest banner
+ x.fillStyle='rgba(91,52,19,.92)';rr(24,22,660,86,18);x.fill();
+ x.fillStyle='#ffe9a8';x.font='bold 27px Georgia';x.textAlign='left';
+ x.fillText("THE CHAIRMAKER'S VALLEY",46,58);
+ x.fillStyle='#fff8e6';x.font='20px Georgia';
+ const quest=win?'The valley glows — every chair is home.':
+   delivered>=7?'Quest: light the Giant Floor Lamp in the north (E)':
+   player.carry>=0?'Quest: deliver the '+chairNames[player.carry]+' to '+homes[player.carry].name
+   :'Quest: find a lost chair and press E to pick it up';
+ x.fillText(quest,46,90);
+ x.fillStyle='rgba(255,248,230,.95)';rr(24,122,300,52,14);x.fill();
+ x.fillStyle='#5b3413';x.font='bold 22px Georgia';
+ x.fillText('🪑 '+delivered+' / 7 chairs home',44,156);
+ x.font='18px Georgia';x.fillText('⏱ '+Math.floor(elapsed/60)+':'+String(Math.floor(elapsed%60)).padStart(2,'0'),230,156);
+ if(msgT>0&&msg){x.fillStyle='rgba(255,248,230,.96)';const tw=Math.min(980,x.measureText(msg).width+70);
+   rr(W/2-tw/2,H-96,tw,52,16);x.fill();x.fillStyle='#5b3413';x.font='bold 21px Georgia';
+   x.textAlign='center';x.fillText(msg,W/2,H-62);}
+ // minimap
+ const mx=W-330,my=22,mw=306,mh=212,sx=mw/WORLD.w,sy=mh/WORLD.h;
+ x.fillStyle='rgba(255,248,230,.94)';rr(mx-8,my-8,mw+16,mh+44,16);x.fill();
+ x.fillStyle='#e7cf9f';rr(mx,my,mw,mh,10);x.fill();
+ x.strokeStyle='#8fc1c9';x.lineWidth=9;x.beginPath();x.moveTo(mx,my+1250*sy);
+ x.bezierCurveTo(mx+800*sx,my+950*sy,mx+1500*sx,my+1450*sy,mx+2300*sx,my+1150*sy);x.stroke();
+ x.strokeStyle='#ffb703';x.lineWidth=3;x.setLineDash([7,5]);x.beginPath();
+ x.moveTo(mx+player.x*sx,my+player.y*sy);x.lineTo(mx+tgt.x*sx,my+tgt.y*sy);x.stroke();x.setLineDash([]);
+ landmarks.forEach(l=>{x.fillStyle='#d98e32';x.beginPath();x.arc(mx+l.x*sx,my+l.y*sy,6,0,7);x.fill();});
+ homes.forEach(h=>{x.fillStyle='#b56545';x.fillRect(mx+h.x*sx-5,my+h.y*sy-5,10,10);});
+ chairs.forEach((c,i)=>{if(c.state==='lost'){x.fillStyle=chairCols[i];
+   x.beginPath();x.arc(mx+c.x*sx,my+c.y*sy,7,0,7);x.fill();
+   x.strokeStyle='#5b3413';x.lineWidth=2;x.stroke();}});
+ x.fillStyle='#c0392b';x.beginPath();x.arc(mx+player.x*sx,my+player.y*sy,8,0,7);x.fill();
+ x.strokeStyle='#fff';x.lineWidth=3;x.stroke();
+ x.fillStyle='#5b3413';x.font='bold 17px Georgia';x.textAlign='left';
+ x.fillText('VALLEY MAP · route to quest',mx+4,my+mh+28);
+ x.font='17px Georgia';x.fillStyle='rgba(91,52,19,.9)';
+ x.fillText('WASD drive · SPACE drift · E pick up / deliver / ride · M mute',24,H-24);
+ if(!started){x.fillStyle='rgba(60,35,15,.55)';x.fillRect(0,0,W,H);
+   x.fillStyle='#fff8e6';rr(W/2-430,H/2-190,860,380,28);x.fill();
+   x.fillStyle='#5b3413';x.textAlign='center';x.font='bold 54px Georgia';
+   x.fillText("THE CHAIRMAKER'S VALLEY",W/2,H/2-105);
+   x.font='25px Georgia';
+   x.fillText('Ride a rolling armchair across a warm workshop valley.',W/2,H/2-48);
+   x.fillText('Deliver 7 lost chairs to their homes, then light',W/2,H/2-8);
+   x.fillText('the giant floor lamp at dusk.',W/2,H/2+32);
+   x.font='bold 24px Georgia';x.fillStyle='#b56545';
+   x.fillText('Press any key to start · WASD + SPACE drift + E',W/2,H/2+105);}
+ if(win){x.fillStyle='rgba(60,35,15,.45)';x.fillRect(0,0,W,H);
+   x.fillStyle='#fff8e6';rr(W/2-400,H/2-160,800,320,28);x.fill();
+   x.fillStyle='#5b3413';x.textAlign='center';x.font='bold 52px Georgia';
+   x.fillText('✨ THE VALLEY GLOWS ✨',W/2,H/2-60);
+   x.font='27px Georgia';x.fillText('All 7 chairs are home and the lamp is lit.',W/2,H/2+5);
+   x.fillText('Time '+Math.floor(elapsed/60)+':'+String(Math.floor(elapsed%60)).padStart(2,'0')+' · Press R to play again',W/2,H/2+60);}
+}
+let last=performance.now();
+function frame(now){const dt=Math.min(.05,(now-last)/1000);last=now;update(dt);draw();requestAnimationFrame(frame);}
+// screenshot staging + self test
+const q=new URLSearchParams(location.search);
+if(q.has('shot')||q.has('test')){
+ started=true;t0=performance.now()-65000;elapsed=65;
+ const s=q.get('shot');
+ if(s==='cover'){player.x=1620;player.y=1180;player.a=-.5;player.drift=.8;player.carry=2;
+   chairs[2].state='carried';delivered=3;chairs[0].state='home';chairs[1].state='home';chairs[3].state='home';
+   say('Drifting the rattan bridge with the bright red chair!');}
+ if(s==='map'){player.x=1600;player.y=1100;delivered=2;cam.x=960;cam.y=700;}
+ if(s==='maze'){player.x=2380;player.y=1010;player.a=-1.2;delivered=4;
+   chairs[3].x=2520;chairs[3].y=930;say('A lost chair hides in the Screen Maze…');}
+ if(s==='finish'){player.x=1600;player.y=860;delivered=7;lampLit=true;win=false;elapsed=284;say('The giant floor lamp lights the whole valley!');
+   chairs.forEach((c,i)=>{c.state='home';c.x=homes[i].x+70;c.y=homes[i].y+55;});}
+ cam.x=Math.max(0,Math.min(WORLD.w-W,player.x-W/2));
+ cam.y=Math.max(0,Math.min(WORLD.h-H,player.y-H/2));
+ if(s==='map'){cam.x=960;cam.y=700;}
+}
+if(q.has('test')){
+ // simulate a full playthrough logic check
+ let ok=true;const log=[];
+ chairs.forEach((c,i)=>{player.x=c.x;player.y=c.y;player.carry=-1;
+   keys.e=true;update(.016);keys.e=false;update(.016);
+   if(player.carry!==i){ok=false;log.push('pickup'+i+'fail');}
+   player.x=homes[i].x;player.y=homes[i].y;keys.e=true;update(.016);keys.e=false;update(.016);
+   if(chairs[i].state!=='home'){ok=false;log.push('deliver'+i+'fail');}});
+ player.x=landmarks[0].x;player.y=landmarks[0].y+80;keys.e=true;update(.016);
+ if(!win){ok=false;log.push('lampfail');}
+ document.title=(ok?'TEST_PASS':'TEST_FAIL')+' delivered='+delivered+' '+log.join(',');
+ console.log(document.title);
+}
+requestAnimationFrame(frame);
+</script></body></html>
